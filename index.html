@@ -1740,10 +1740,21 @@ async function loadState(){
    雲端同步（Supabase REST，多裝置共用）
 ============================================================ */
 const SYNC_CFG_KEY="erp_sync_cfg_v1";
+const POS_SUPABASE_URL="https://qsztcfntdwoqijhrhnoe.supabase.co";
+const POS_SUPABASE_KEY="sb_publishable_yLjwsc-doZww-t3yOWRucg_DNAtr8f0";
+const LEGACY_SUPABASE_URL="https://qjtthtqrqzrccxlgipdd.supabase.co";
 let syncCfg=null, syncToken="", syncRefresh="", syncRev=-1, syncOn=false, applyingRemote=false;
 let syncTimer=null, pushTimer=null, syncStatus="off";
 const myClientId = "C"+Math.random().toString(36).slice(2,10);
-function loadSyncCfg(){ try{ syncCfg=JSON.parse(localStorage.getItem(SYNC_CFG_KEY)||"null"); }catch(e){ syncCfg=null; } return syncCfg; }
+function loadSyncCfg(){
+  try{ syncCfg=JSON.parse(localStorage.getItem(SYNC_CFG_KEY)||"null"); }catch(e){ syncCfg=null; }
+  if(!syncCfg) syncCfg={url:POS_SUPABASE_URL,key:POS_SUPABASE_KEY,email:"",password:"",enabled:false};
+  if((syncCfg.url||"").replace(/\/$/,"")===LEGACY_SUPABASE_URL){
+    syncCfg={...syncCfg,url:POS_SUPABASE_URL,key:POS_SUPABASE_KEY,enabled:false};
+    saveSyncCfg(syncCfg);
+  }
+  return syncCfg;
+}
 function saveSyncCfg(c){ syncCfg=c; try{ localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(c)); }catch(e){} }
 function setSyncStatus(s, msg){
   syncStatus=s;
@@ -1779,7 +1790,9 @@ async function syncApiGet(){
 }
 async function syncApiUpsert(rev){
   const url=syncCfg.url.replace(/\/$/,"")+"/rest/v1/erp_state";
-  const body=[{id:"main", data:state, rev, writer:myClientId, updated_at:new Date().toISOString()}];
+  const safeState=JSON.parse(JSON.stringify(state));
+  delete safeState.adminPass; delete safeState.staffPass; delete safeState.geminiKey;
+  const body=[{id:"main", data:safeState, rev, writer:myClientId, updated_at:new Date().toISOString()}];
   let res=await fetch(url,{method:"POST", headers:{...syncHeaders(),"Prefer":"resolution=merge-duplicates"}, body:JSON.stringify(body)});
   if(res.status===401){ await syncLogin(); res=await fetch(url,{method:"POST", headers:{...syncHeaders(),"Prefer":"resolution=merge-duplicates"}, body:JSON.stringify(body)}); }
   if(!res.ok){ const t=await res.text(); throw new Error("寫入 "+res.status+"："+t.slice(0,80)); }
@@ -1791,7 +1804,11 @@ async function syncPull(initial){
   }
   if(row.rev!==syncRev && row.writer!==myClientId){
     applyingRemote=true;
-    try{ state=JSON.parse(typeof row.data==="string"?row.data:JSON.stringify(row.data)); }catch(e){}
+    try{
+      const localSecrets={adminPass:state.adminPass,staffPass:state.staffPass,geminiKey:state.geminiKey};
+      const remoteState=JSON.parse(typeof row.data==="string"?row.data:JSON.stringify(row.data));
+      state={...remoteState,...localSecrets};
+    }catch(e){}
     syncRev=row.rev;
     await saveState();     // 存到本機（push 會被 applyingRemote 擋掉）
     applyingRemote=false;
@@ -1904,7 +1921,15 @@ async function checkCloudUsage(silent){
 ============================================================ */
 const GB_DB_KEY="erp_gbdb_cfg_v1";
 let gbDbCfg=null;
-function loadGbDbCfg(){ try{ gbDbCfg=JSON.parse(localStorage.getItem(GB_DB_KEY)||"null"); }catch(e){ gbDbCfg=null; } return gbDbCfg; }
+function loadGbDbCfg(){
+  try{ gbDbCfg=JSON.parse(localStorage.getItem(GB_DB_KEY)||"null"); }catch(e){ gbDbCfg=null; }
+  if(!gbDbCfg) gbDbCfg={url:POS_SUPABASE_URL,key:POS_SUPABASE_KEY,autoPicked:false};
+  if((gbDbCfg.url||"").replace(/\/$/,"")===LEGACY_SUPABASE_URL){
+    gbDbCfg={...gbDbCfg,url:POS_SUPABASE_URL,key:POS_SUPABASE_KEY};
+    saveGbDbCfg(gbDbCfg);
+  }
+  return gbDbCfg;
+}
 function saveGbDbCfg(c){ gbDbCfg=c; try{ localStorage.setItem(GB_DB_KEY, JSON.stringify(c)); }catch(e){} }
 function saveGbDbSettings(){
   const cfg={ url:$("#gbDbUrl").value.trim(), key:$("#gbDbKey").value.trim(), autoPicked:$("#gbAutoPicked").checked };
@@ -1920,7 +1945,8 @@ async function gbReportPaid(orderId, saleId, documentNo){
   const url=c.url.replace(/\/$/,"")+"/rest/v1/rpc/mark_group_buy_paid";
   const body={ p_order_id:orderId, p_sale_id:(saleId||null), p_document_no:(documentNo||null), p_picked:!!c.autoPicked };
   try{
-    const res=await fetch(url,{ method:"POST", headers:{ "Content-Type":"application/json", "apikey":c.key, "Authorization":"Bearer "+c.key }, body:JSON.stringify(body) });
+    if(!syncToken) await syncLogin();
+    const res=await fetch(url,{ method:"POST", headers:{ "Content-Type":"application/json", "apikey":c.key, "Authorization":"Bearer "+syncToken }, body:JSON.stringify(body) });
     return res.ok;
   }catch(e){ return false; }
 }
